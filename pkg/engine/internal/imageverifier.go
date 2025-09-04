@@ -25,6 +25,7 @@ import (
 	"github.com/kyverno/kyverno/pkg/validation/policy"
 	"go.uber.org/multierr"
 	"gomodules.xyz/jsonpatch/v2"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 type ImageVerifier struct {
@@ -762,4 +763,68 @@ func (iv *ImageVerifier) getDenyMessage(imageVerify kyvernov1.ImageVerification,
 	default:
 		return "the produced message didn't resolve to a string, check your policy definition."
 	}
+}
+
+// VerifyImagesInResource verifies images in any Kubernetes resource
+func (iv *ImageVerifier) VerifyImagesInResource(
+	ctx context.Context,
+	imageVerify kyvernov1.ImageVerification,
+	resource *unstructured.Unstructured,
+	cfg config.Configuration,
+) ([]jsonpatch.JsonPatchOperation, []*engineapi.RuleResponse) {
+	// Extract images from the resource
+	extractor := &ImageExtractor{logger: iv.logger}
+	imageRefs, err := extractor.ExtractImages(resource)
+	if err != nil {
+		iv.logger.Error(err, "failed to extract images from resource")
+		return nil, []*engineapi.RuleResponse{
+			engineapi.RuleError(iv.rule.Name, engineapi.ImageVerify, "failed to extract images", err, iv.rule.ReportProperties),
+		}
+	}
+
+	if len(imageRefs) == 0 {
+		iv.logger.V(4).Info("no images found in resource", "resource", resource.GetName())
+		return nil, nil
+	}
+
+	// Convert to ImageInfo slice for compatibility with existing Verify method
+	var imageInfos []apiutils.ImageInfo
+	for _, ref := range imageRefs {
+		imageInfos = append(imageInfos, ref.Image)
+	}
+
+	iv.logger.V(2).Info("verifying images in custom resource",
+		"resource", resource.GetName(),
+		"namespace", resource.GetNamespace(),
+		"kind", resource.GetKind(),
+		"imageCount", len(imageInfos))
+
+	// Reuse existing verification logic
+	patches, responses := iv.Verify(ctx, imageVerify, imageInfos, cfg)
+
+	// Update patches to use correct JSONPaths for the custom resource
+	updatedPatches := iv.updatePatchPaths(patches, imageRefs)
+
+	return updatedPatches, responses
+}
+
+// updatePatchPaths updates JSONPatch operations to use the correct paths for the custom resource
+func (iv *ImageVerifier) updatePatchPaths(patches []jsonpatch.JsonPatchOperation, imageRefs []ImageReference) []jsonpatch.JsonPatchOperation {
+	var updatedPatches []jsonpatch.JsonPatchOperation
+
+	for i, patch := range patches {
+		if i < len(imageRefs) {
+			// Update the patch path to match the actual location in the custom resource
+			newPatch := jsonpatch.JsonPatchOperation{
+				Operation: patch.Operation,
+				Path:      "/" + strings.ReplaceAll(imageRefs[i].JSONPath, ".", "/"),
+				Value:     patch.Value,
+			}
+			updatedPatches = append(updatedPatches, newPatch)
+		} else {
+			updatedPatches = append(updatedPatches, patch)
+		}
+	}
+
+	return updatedPatches
 }

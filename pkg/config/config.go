@@ -263,6 +263,13 @@ func (c match) matches(username string, groups []string, roles []string, cluster
 	return false
 }
 
+// ImageVerificationConfig contains options for image verification
+type ImageVerificationConfig struct {
+	EnableGenericResourceVerification bool     `json:"enableGenericResourceVerification,omitempty"`
+	GenericResourceImageFields        []string `json:"genericResourceImageFields,omitempty"`
+	ExcludeResourceTypes              []string `json:"excludeResourceTypes,omitempty"`
+}
+
 // NewDefaultConfiguration ...
 func NewDefaultConfiguration(skipResourceFilters bool) *configuration {
 	return &configuration{
